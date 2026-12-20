@@ -530,8 +530,10 @@
     }    $('slotA').classList.toggle('invis', capMode === 'huid');         // HUID-only mode -> hide the Article slot
     $('slotH').classList.toggle('invis', !!(r && r.nh) || capMode === 'article');            // no HUID -> hide the HUID slot (after className resets above)
     $('noHuidNote').classList.toggle('hide', !(r && r.nh));
-    const mkHas = r && r.mk && r.mk !== 'A0H0' && /A\d+H\d+/.test(r.mk);
-    $('mkNote').classList.toggle('hide', !mkHas); if (mkHas) $('mkNote').textContent = '⚠ MANAK already has images for this row (' + r.mk.replace(/A(\d+)H(\d+)/, '$1 Article, $2 HUID') + ')';
+    const mkm = r && r.mk ? /^A(\d+)H(\d+)$/.exec(r.mk) : null, mkHas = !!(mkm && (+mkm[1] || +mkm[2]));
+    const mkFull = mkm && +mkm[1] >= 2 && (r.nh || +mkm[2] >= 1);      // A2H1 = complete (A2H0 when the row has no HUID); A0H0 = nothing yet
+    $('mkNote').classList.toggle('hide', !mkHas);
+    if (mkHas) { $('mkNote').textContent = (mkFull ? '✅ Already complete on MANAK (' : '⚠ MANAK has only part of the images (') + r.mk + ' = ' + mkm[1] + ' Article, ' + mkm[2] + ' HUID)' + (mkFull ? ' — will be skipped' : ''); $('mkNote').style.color = mkFull ? 'var(--ok)' : 'var(--err)'; }
   }
   function renderRowSel() {
     const sel = $('rowSel'), lr = lotRows();
