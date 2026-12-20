@@ -90,6 +90,11 @@
   .shutter { width:84px; height:84px; border-radius:50%; border:6px solid var(--acc); background:#fff; padding:0; font-size:0; box-shadow:0 0 0 3px var(--bg) inset; }
   .shutter:active { transform:scale(.94); }
   .slot { width:84px; border:2px dashed var(--line); border-radius:12px; padding:4px; text-align:center; cursor:pointer; background:var(--card); }
+  .slot { position:relative; }
+  .slot .x { position:absolute; top:-8px; right:-8px; width:28px; height:28px; border-radius:50%; border:2px solid var(--card); background:var(--err); color:#fff; font-size:14px; line-height:1; padding:0; z-index:3; cursor:pointer; }
+  #modeChips { display:flex; gap:6px; justify-content:center; padding:6px 8px 0; }
+  #modeChips button { flex:1; max-width:130px; padding:7px 6px; border-radius:999px; border:1.5px solid var(--line); background:var(--card); color:inherit; font-weight:700; font-size:13px; }
+  #modeChips button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
   .slot.sel { border-color:var(--acc); border-style:solid; box-shadow:0 0 0 2px var(--acc) inset; }
   .slot.done { border-color:var(--ok); border-style:solid; }
   .slot.fail { border-color:var(--err); border-style:solid; }
@@ -160,10 +165,11 @@
 
     <div id="sendLine" class="hide"><span id="sendTxt"></span><button id="btnRetry" class="hide">↻ Retry failed</button></div>
 
+    <div id="modeChips" role="group" aria-label="Photos to capture"><button data-m="both">Article + HUID</button><button data-m="article">Article only</button><button data-m="huid">HUID only</button></div>
     <div id="ctrl">
-      <div class="slot" id="slotA"><div class="t">🖼 Article</div><div class="thumb" id="thA"></div><div class="st" id="stA"></div></div>
+      <div class="slot" id="slotA"><div class="t">🖼 Article</div><div class="thumb" id="thA"></div><div class="st" id="stA"></div><button class="x hide" id="xA" aria-label="Delete Article photo">✕</button></div>
       <button class="shutter" id="shutter" aria-label="Take photo">●</button>
-      <div class="slot" id="slotH"><div class="t">🔖 HUID</div><div class="thumb" id="thH"></div><div class="st" id="stH"></div></div>
+      <div class="slot" id="slotH"><div class="t">🔖 HUID</div><div class="thumb" id="thH"></div><div class="st" id="stH"></div><button class="x hide" id="xH" aria-label="Delete HUID photo">✕</button></div>
     </div>
   </div>
 </div>
@@ -237,14 +243,14 @@
 
 <script>
 (() => {
-  // Relay = Edge Function "mapu-api" in your Supabase project (private storage, per-session secrets).
-  const API = 'https://fhtpagfnshficnwkuqpm.supabase.co/functions/v1/mapu-api';
+  // Relay = Cloudflare Worker "mapu-relay" (D1 + R2, per-session secrets).
+  const API = 'https://mapu-relay.rohitkadam8005.workers.dev';
   const $ = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const KIND_LABEL = { article: '🖼 ARTICLE photo', huid: '🔖 HUID photo' };
 
-  let pcMeta = {}, cmdBusy = false, sid = '', tok = '', rows = [], lot = '', cursor = 0, target = null, started = false, pollTimer = null;
+  let pcMeta = {}, cmdBusy = false, sid = '', tok = '', rows = [], lot = '', cursor = 0, target = null, started = false, pollTimer = null, lastSig = '';
   const S = {};                         // "job|sno|kind" -> { st:'queued'|'sending'|'sent'|'fail', blob, thumb, err }
   const keyOf = (job, sno, kind) => job + '|' + sno + '|' + kind;
   const sendQ = []; let active = 0;
@@ -276,6 +282,12 @@
   async function purgeOldUnsent() {                 // 24 h retention for photos that never got sent
     for (const r of await dbAll()) if (Date.now() - r.ts > DAY) dbDel(r.id);
   }
+  // small preview image (a 12 MP photo is never decoded just to draw a thumbnail)
+  async function makeThumb(blob) {
+    try { const b = await createImageBitmap(blob, { resizeWidth: 220, resizeQuality: 'low' }), c = document.createElement('canvas'); c.width = b.width; c.height = b.height; c.getContext('2d').drawImage(b, 0, 0); b.close && b.close();
+      return await new Promise(r => c.toBlob(x => r(x || blob), 'image/jpeg', 0.6)); } catch (e) { return blob; }
+  }
+  async function setThumb(k, blob) { const tb = await makeThumb(blob), e = S[k]; if (!e || (e.blob !== blob && e.thumb !== '')) return; if (e.thumb) URL.revokeObjectURL(e.thumb); e.thumb = URL.createObjectURL(tb); renderSlots(); }
   let restored = false;
   async function restoreUnsent() {
     let n = 0;
@@ -284,7 +296,7 @@
       if (r.sid !== sid || S[r.key]) continue;
       const [job, sno] = r.key.split('|');
       if (!rows.some(x => x.job === job && x.sno === sno)) continue;
-      S[r.key] = { st: 'queued', blob: r.blob, thumb: URL.createObjectURL(r.blob), err: '' };
+      S[r.key] = { st: 'queued', blob: r.blob, thumb: '', err: '' }; setThumb(r.key, r.blob);
       sendQ.push(r.key); n++;
     }
     if (n) { toast('Resuming ' + n + ' unsent photo' + (n > 1 ? 's' : '') + '…'); pump(); }
@@ -345,15 +357,16 @@
     try {
       const r = await post({ action: 'phone_init', session_id: sid, phone_token: tok }, 15000);
       if (!r.ok) { bar((r.error || 'Session invalid') + '. Scan the QR code again.', 'err'); clearInterval(pollTimer); started = false; return; }
+      const sig = JSON.stringify([r.rows, r.meta]), changed = first || sig !== lastSig; lastSig = sig;
       applyServer(r); bar('✅ Connected' + pcSuffix(), (pcMeta.halt || pcMeta.allow === false) ? 'err' : 'ok');
       $('pairCard').classList.add('hide'); $('mainCard').classList.remove('hide'); requestAnimationFrame(layoutCam);
       if (!started) {
         started = true;
-        pollTimer = setInterval(() => refresh(false), 8000);
+        pollTimer = setInterval(() => { if (!document.hidden) refresh(false); }, 10000);
         if (localStorage.getItem('mapu_cam') !== '0') startCam();      // auto-start the live camera
       }
       if (first || !target) { cursor = 0; target = findNext(0); }
-      renderAll();
+      if (changed) renderAll();
       if (!restored) { restored = true; restoreUnsent().then(renderAll); purgeOldUnsent(); }
     } catch (e) {
       bar('Connection problem — retrying…', 'err');
@@ -443,6 +456,8 @@
   const stOf = (r, kind) => (S[keyOf(r.job, r.sno, kind)] || {}).st;
   const needA = () => capMode !== 'huid', needH = r => capMode !== 'article' && !r.nh;      // which photos this capture mode needs
   const rowDone = r => (!needA() || has(r, 'article')) && (!needH(r) || has(r, 'huid'));    // Article-only rows (no HUID) need just the Article
+  const hasSent = (r, kind) => (kind === 'huid' ? r.h : r.a) || stOf(r, kind) === 'sent';
+  const rowSent = r => (!needA() || hasSent(r, 'article')) && (!needH(r) || hasSent(r, 'huid'));
   const has = (r, kind) => (kind === 'huid' ? r.h : r.a) || ['queued', 'sending', 'sent'].includes(stOf(r, kind));
 
   function findNext(from) {                       // first missing photo, Article before HUID, wrapping around the lot
@@ -469,7 +484,7 @@
     sel.innerHTML = '';
     for (const j of jobs) {
       const lr = rows.filter(r => r.job === j);
-      const done = lr.filter(rowDone).length;
+      const done = lr.filter(rowSent).length;
       const o = document.createElement('option');
       o.value = j; o.textContent = (j ? 'Job ' + j : '(no job no.)') + ' · ' + done + '/' + lr.length + ' done';
       sel.appendChild(o);
@@ -477,7 +492,7 @@
     sel.value = lot;
     document.title = (lot ? 'Job ' + lot + ' — ' : '') + 'MANAK Phone Capture';
     const lr = lotRows(), total = lr.reduce((a, r) => a + (needA() ? 1 : 0) + (needH(r) ? 1 : 0), 0);
-    const n = lr.reduce((a, r) => a + (needA() && has(r, 'article') ? 1 : 0) + (needH(r) && has(r, 'huid') ? 1 : 0), 0);
+    const n = lr.reduce((a, r) => a + (needA() && hasSent(r, 'article') ? 1 : 0) + (needH(r) && hasSent(r, 'huid') ? 1 : 0), 0);
     $('progBar').style.width = total ? (100 * n / total) + '%' : '0%';
     $('progTxt').textContent = (total ? n + '/' + total + ' 📷' : 'no rows') + (capMode === 'huid' ? ' · HUID only' : capMode === 'article' ? ' · Article only' : '');
   }
@@ -503,11 +518,12 @@
     const r = rowOfTarget() || lotRows()[cursor];
     for (const [kind, L] of [['article', 'A'], ['huid', 'H']]) {
       const slot = $('slot' + L), th = $('th' + L), st = $('st' + L);
-      if (!r || (kind === 'huid' && r.nh)) { slot.className = 'slot'; th.textContent = ''; st.textContent = ''; continue; }
+      if (!r || (kind === 'huid' && r.nh)) { slot.className = 'slot'; th.textContent = ''; st.textContent = ''; $('x' + L).classList.add('hide'); continue; }
       const e = S[keyOf(r.job, r.sno, kind)], flag = kind === 'huid' ? r.h : r.a;
       slot.className = 'slot' + (target && target.sno === r.sno && target.kind === kind ? ' sel' : '') + (e && e.st === 'fail' ? ' fail' : (flag || (e && e.st === 'sent')) ? ' done' : '');
       th.innerHTML = e && e.thumb ? '<img src="' + e.thumb + '">' : (flag ? '✓ on PC' : 'no photo');
       const sz = e && e.blob ? ' · ' + fmtSize(e.blob.size) : '';
+      $('x' + L).classList.toggle('hide', !(e || flag));
       st.textContent = !e ? (flag ? 'Saved ✓' : '') : e.st === 'queued' ? 'Waiting…' + sz : e.st === 'sending' ? 'Sending…' + sz : e.st === 'sent' ? 'Sent ✓' + sz : 'Failed ✗';
     }    $('slotA').classList.toggle('invis', capMode === 'huid');         // HUID-only mode -> hide the Article slot
     $('slotH').classList.toggle('invis', !!(r && r.nh) || capMode === 'article');            // no HUID -> hide the HUID slot (after className resets above)
@@ -546,6 +562,26 @@
   $('next').onclick = () => goRow(cursor + 1);
   $('rowSel').onchange = e => goRow(Number(e.target.value));
   $('btnMissing').onclick = () => { const t = findNext(cursor); if (t) setTarget(t); else toast('Nothing missing in this lot.'); };
+  // delete a captured photo (removes it from the phone and from the cloud, then you can retake it)
+  async function deletePhoto(kind) {
+    const r = rowOfTarget() || lotRows()[cursor]; if (!r) return;
+    if (!confirm('Delete the ' + (kind === 'huid' ? 'HUID' : 'Article') + ' photo of S No. ' + r.sno + '?')) return;
+    const k = keyOf(r.job, r.sno, kind), e = S[k];
+    if (e) { if (e.thumb) URL.revokeObjectURL(e.thumb); delete S[k]; }
+    dbDel(sid + '|' + k);
+    const q = sendQ.indexOf(k); if (q >= 0) sendQ.splice(q, 1);
+    if (kind === 'huid') r.h = false; else r.a = false;
+    target = { job: r.job, sno: r.sno, kind };
+    renderAll();
+    try { await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'photo_delete', session_id: sid, phone_token: tok, job: r.job, sno: r.sno, kind }) }); toast('Photo deleted — retake it'); }
+    catch (x) { toast('Removed here; cloud copy not reached (offline?)'); }
+  }
+  $('xA').onclick = ev => { ev.stopPropagation(); deletePhoto('article'); };
+  $('xH').onclick = ev => { ev.stopPropagation(); deletePhoto('huid'); };
+  // quick mode switch (same setting as the menu dropdown)
+  const updateChips = () => document.querySelectorAll('#modeChips button').forEach(b => b.classList.toggle('on', b.dataset.m === capMode));
+  document.querySelectorAll('#modeChips button').forEach(b => b.onclick = () => { $('capMode').value = b.dataset.m; $('capMode').dispatchEvent(new Event('change')); });
+  $('capMode').addEventListener('change', updateChips); updateChips();
   $('slotA').onclick = () => pickSlot('article');
   $('slotH').onclick = () => pickSlot('huid');
   function pickSlot(kind) { const r = rowOfTarget() || lotRows()[cursor]; if (r && !(kind === 'huid' && r.nh)) setTarget({ job: r.job, sno: r.sno, kind }); }
@@ -557,7 +593,7 @@
   // Shape (default 1:1) and size (default actual) — remembered on this phone.
   const RATIOS = { '1:1': 1, '4:3': 4 / 3, '3:4': 3 / 4, '3:2': 3 / 2, '16:9': 16 / 9, 'full': 0 };
   let ratio = localStorage.getItem('mapu_ratio'); if (!(ratio in RATIOS)) ratio = '1:1';
-  let sizeMode = localStorage.getItem('mapu_size') === 'reduced' ? 'reduced' : 'actual';
+  let sizeMode = localStorage.getItem('mapu_size') === 'actual' ? 'actual' : 'reduced';   // default: reduced (fast); actual only if chosen
   function renderChips() {
     document.querySelectorAll('#ratioChips button').forEach(b => b.classList.toggle('on', b.dataset.r === ratio));
     document.querySelectorAll('#sizeChips button').forEach(b => b.classList.toggle('on', b.dataset.s === sizeMode));
@@ -708,7 +744,7 @@
 
   // Safety net for very large photos: re-encode smaller (long side 2400 px) if the relay refuses the size.
   async function reduceBlob(blob) {
-    const bmp = await createImageBitmap(blob), cv = $('cv');
+    const bmp = await createImageBitmap(blob), cv = document.createElement('canvas');
     const sc = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
     cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc);
     cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
@@ -720,7 +756,7 @@
     const t = target; if (!t) return;
     const k = keyOf(t.job, t.sno, t.kind);
     if (S[k] && S[k].thumb) URL.revokeObjectURL(S[k].thumb);
-    S[k] = { st: 'queued', blob, thumb: URL.createObjectURL(blob), err: '' };
+    S[k] = { st: 'queued', blob, thumb: '', err: '' }; setThumb(k, blob);
     dbPut({ id: sid + '|' + k, sid, key: k, blob, ts: Date.now() });      // kept on the phone until the PC confirms it
     sendQ.push(k);
     if ($('auto').checked) target = findNext(cursor); else target = t;     // Article → HUID → next row …
@@ -733,11 +769,12 @@
       if (!e || e.st === 'sent' || e.st === 'sending') continue;
       active++; send(k).finally(() => { active--; pump(); });
     }
-    renderAll();
+    renderSlots(); renderSend();
   }
   async function send(k) {
     const e = S[k], [job, sno, kind] = k.split('|');
     e.st = 'sending'; renderSlots(); renderSend();
+    if (e.blob.size > 3e6 && !e.reduced) { try { e.blob = await reduceBlob(e.blob); e.reduced = true; } catch (x) {} }   // keep mobile uploads small
     for (let attempt = 1; attempt <= 3; attempt++) {
       const ac = new AbortController(), t = setTimeout(() => ac.abort(), 60000);
       try {
@@ -748,6 +785,7 @@
         const resp = await fetch(API, { method: 'POST', body: fd, signal: ac.signal });
         const j = await resp.json();
         if (j.ok) {
+          if (S[k] !== e) { try { fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'photo_delete', session_id: sid, phone_token: tok, job, sno, kind }) }); } catch (x) {} return; }   // deleted while uploading
           e.st = 'sent'; e.err = '';
           dbDel(sid + '|' + k);                                              // confirmed -> remove the saved copy
           const row = rows.find(x => x.job === job && x.sno === sno);
