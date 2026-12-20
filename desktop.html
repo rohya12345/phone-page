@@ -327,8 +327,8 @@
 <script>
 (() => {
   'use strict';
-  // Same relay as the phone page (Supabase Edge Function "mapu-api"; private storage; per-session secrets).
-  const API = 'https://fhtpagfnshficnwkuqpm.supabase.co/functions/v1/mapu-api';
+  // Same relay as the phone page (Cloudflare Worker "mapu-relay"; R2 storage; per-session secrets).
+  const API = 'https://mapu-relay.rohitkadam8005.workers.dev';
   const $ = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -337,7 +337,7 @@
   const KIND_LABEL = { article: '🖼 ARTICLE photo', huid: '🔖 HUID photo' };
 
   // ---------- options (remembered in this browser) ----------
-  const DEF = { ratio: '1:1', cw: 4, ch: 3, sizeMode: 'actual', maxSide: 2400, quality: 0.92, mirror: false, rot: 0, grid: 'off', timer: 0,
+  const DEF = { ratio: '1:1', cw: 4, ch: 3, sizeMode: 'reduced', maxSide: 2400, quality: 0.92, mirror: false, rot: 0, grid: 'off', timer: 0,
     auto: true, review: false, sound: false, conc: 2, tries: 3, res: 'auto', deviceId: '', theme: 'auto', tab: 'cam', impProc: 'original', zoom: 1, panX: 0, panY: 0, filter: 'all', selLots: null, pv: 'frame', big: true, hideL: null, hideR: null, layout: 'auto', capMode: 'both' };
   let O = Object.assign({}, DEF);
   try { Object.assign(O, JSON.parse(localStorage.getItem('mapu_desk') || '{}')); } catch (e) {}
@@ -394,7 +394,7 @@
       const r = await post({ action: 'phone_init', session_id: sid, phone_token: tok }, 15000);
       if (!r.ok) { pill('Session invalid', 'err'); toast((r.error || 'Session invalid') + ' — open the page again from the extension.', true); clearInterval(pollTimer); started = false; return; }
       pill('Connected', 'ok'); applyServer(r);
-      if (!started) { started = true; pollTimer = setInterval(() => refresh(false), 8000); }
+      if (!started) { started = true; pollTimer = setInterval(() => { if (!document.hidden) refresh(false); }, 10000); }
       if (first || !target) { cursor = 0; target = findNext(0); }
       renderAll();
       if (!restored) { restored = true; restoreUnsent().then(renderAll); purgeOldUnsent(); }
@@ -843,7 +843,7 @@
   function enqueue(job, sno, kind, blob) {
     const k = keyOf(job, sno, kind);
     if (S[k] && S[k].thumb) URL.revokeObjectURL(S[k].thumb);
-    S[k] = { st: 'queued', blob, size: blob.size, thumb: URL.createObjectURL(blob), err: '' };
+    S[k] = { st: 'queued', blob, size: blob.size, thumb: '', err: '' }; setThumb(k, blob);
     dbPut({ id: sid + '|' + k, sid, key: k, blob, ts: Date.now() });
     sendQ.push(k);
   }
@@ -998,13 +998,20 @@
   async function toJpegPlain(b) { const bmp = await createImageBitmap(b), cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height; const x = cv.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height); x.drawImage(bmp, 0, 0); return toBlob(cv, 0.95); }
 
   // ---------- sending ----------
+  // small preview image (a 12 MP photo is never decoded just to draw a thumbnail)
+  async function makeThumb(blob) {
+    try { const b = await createImageBitmap(blob, { resizeWidth: 220, resizeQuality: 'low' }), c = document.createElement('canvas'); c.width = b.width; c.height = b.height; c.getContext('2d').drawImage(b, 0, 0); b.close && b.close();
+      return await new Promise(r => c.toBlob(x => r(x || blob), 'image/jpeg', 0.6)); } catch (e) { return blob; }
+  }
+  async function setThumb(k, blob) { const tb = await makeThumb(blob), e = S[k]; if (!e || (e.blob !== blob && e.thumb !== '')) return; if (e.thumb) URL.revokeObjectURL(e.thumb); e.thumb = URL.createObjectURL(tb); renderSlots(); }
+  let rafR = 0; const renderSoon = () => { if (!rafR) rafR = requestAnimationFrame(() => { rafR = 0; renderAll(); }); };
   function pump() {
     while (active < O.conc && sendQ.length) {
       const k = sendQ.shift(), e = S[k];
       if (!e || e.st === 'sent' || e.st === 'sending') continue;
       active++; send(k).finally(() => { active--; pump(); });
     }
-    renderAll();
+    renderSoon();
   }
   async function reduceBlob(blob) {
     const bmp = await createImageBitmap(blob), cv = document.createElement('canvas'), s = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
@@ -1013,6 +1020,7 @@
   }
   async function send(k) {
     const e = S[k], [job, sno, kind] = k.split('|'); e.st = 'sending'; renderSlots(); renderQueue();
+    if (e.blob.size > 6e6 && !e.reduced) { try { e.blob = await reduceBlob(e.blob); e.size = e.blob.size; e.reduced = true; } catch (x) {} }
     for (let attempt = 1; attempt <= O.tries; attempt++) {
       const ac = new AbortController(), t = setTimeout(() => ac.abort(), 90000);
       try {
@@ -1055,7 +1063,7 @@
       if (Date.now() - r.ts > DAY) { dbDel(r.id); continue; }
       if (r.sid !== sid || S[r.key]) continue;
       const [job, sno] = r.key.split('|'); if (!rows.some(x => x.job === job && x.sno === sno)) continue;
-      S[r.key] = { st: 'queued', blob: r.blob, size: r.blob.size, thumb: URL.createObjectURL(r.blob), err: '' }; sendQ.push(r.key); n++;
+      S[r.key] = { st: 'queued', blob: r.blob, size: r.blob.size, thumb: '', err: '' }; setThumb(r.key, r.blob); sendQ.push(r.key); n++;
     }
     if (n) { toast('Resuming ' + n + ' unsent photo(s)…'); log('Resuming ' + n + ' unsent photo(s)'); pump(); }
   }
