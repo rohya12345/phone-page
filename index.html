@@ -120,6 +120,7 @@
   label.chk { display:flex; align-items:center; gap:8px; font-size:14px; margin-top:12px; }
   .alt { display:flex; gap:8px; } .alt button { flex:1; }
   #msg, #camMsg { font-size:13px; color:var(--muted); min-height:16px; margin-top:6px; }
+  #mkNote { font-size:13px; color:var(--err); margin-top:6px; font-weight:700; }
   #noHuidNote { font-size:13px; color:var(--warn); margin-top:6px; }
   input[type=file] { display:none; }
 </style>
@@ -190,6 +191,7 @@
     <div class="sec">Row</div>
     <div class="nav"><select id="rowSel" aria-label="Row"></select></div>
     <div class="nav" style="margin-top:8px;"><button id="btnMissing" style="flex:1;">⏭ Jump to next missing photo</button></div>
+    <div id="mkNote" class="hide"></div>
     <div id="noHuidNote" class="hide">ℹ No HUID for this row — only the Article photo is needed.</div>
 
     <div class="sec">Photo shape</div>
@@ -528,6 +530,8 @@
     }    $('slotA').classList.toggle('invis', capMode === 'huid');         // HUID-only mode -> hide the Article slot
     $('slotH').classList.toggle('invis', !!(r && r.nh) || capMode === 'article');            // no HUID -> hide the HUID slot (after className resets above)
     $('noHuidNote').classList.toggle('hide', !(r && r.nh));
+    const mkHas = r && r.mk && r.mk !== 'A0H0' && /A\d+H\d+/.test(r.mk);
+    $('mkNote').classList.toggle('hide', !mkHas); if (mkHas) $('mkNote').textContent = '⚠ MANAK already has images for this row (' + r.mk.replace(/A(\d+)H(\d+)/, '$1 Article, $2 HUID') + ')';
   }
   function renderRowSel() {
     const sel = $('rowSel'), lr = lotRows();
@@ -535,7 +539,7 @@
     lr.forEach((r, i) => {
       const o = document.createElement('option');
       o.value = i;
-      o.textContent = 'S No. ' + r.sno + (r.huid ? ' · ' + r.huid : '') + '  [' + (has(r, 'article') ? 'A✓' : 'A–') + ' ' + (r.nh ? 'no HUID' : has(r, 'huid') ? 'H✓' : 'H–') + ']';
+      o.textContent = 'S No. ' + r.sno + (r.huid ? ' · ' + r.huid : '') + (r.mk && r.mk !== 'A0H0' ? ' · MANAK ' + r.mk : '') + '  [' + (has(r, 'article') ? 'A✓' : 'A–') + ' ' + (r.nh ? 'no HUID' : has(r, 'huid') ? 'H✓' : 'H–') + ']';
       sel.appendChild(o);
     });
     sel.value = Math.min(cursor, Math.max(0, lr.length - 1));
