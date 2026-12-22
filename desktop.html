@@ -120,6 +120,11 @@
   .slot .th img { max-width:100%; max-height:100%; }
   .slot .t { font-weight:700; } .slot .st { font-size:12px; color:var(--muted); }
   .slot .b { margin-left:auto; display:flex; gap:6px; }
+  .slot .b .del { color:var(--err); border-color:var(--err); }
+  #modeChips { display:flex; gap:6px; margin:0 0 8px; flex-wrap:wrap; }
+  #modeChips button { padding:6px 12px; border-radius:999px; border:1.5px solid var(--line); background:var(--panel); color:inherit; font-weight:700; font-size:13px; cursor:pointer; }
+  #modeChips button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  #mkNote { margin:8px 2px 0; font-weight:700; font-size:13px; }
 
   /* import */
   #drop { border:2px dashed var(--line); border-radius:12px; padding:22px; text-align:center; color:var(--muted); background:var(--panel); }
@@ -228,10 +233,12 @@
 
       <div id="upBar"><button id="upRow" class="primary">⬆ Upload this row to MANAK</button><button id="upLot">⬆ Upload this lot</button><span id="upInfo" class="muted"></span></div>
 
+      <div id="modeChips" role="group" aria-label="Photos to capture"><button data-m="both">Article + HUID</button><button data-m="article">Article only</button><button data-m="huid">HUID only</button></div>
       <div id="slots">
-        <div class="slot" id="slotA"><div class="th" id="thA"></div><div><div class="t">🖼 Article</div><div class="st" id="stA"></div></div><div class="b"><button id="retakeA" title="Retake Article">Retake</button></div></div>
-        <div class="slot" id="slotH"><div class="th" id="thH"></div><div><div class="t">🔖 HUID</div><div class="st" id="stH"></div></div><div class="b"><button id="retakeH" title="Retake HUID">Retake</button></div></div>
+        <div class="slot" id="slotA"><div class="th" id="thA"></div><div><div class="t">🖼 Article</div><div class="st" id="stA"></div></div><div class="b"><button id="retakeA" title="Retake Article">Retake</button><button id="delA" class="del" title="Delete Article photo">Delete</button></div></div>
+        <div class="slot" id="slotH"><div class="th" id="thH"></div><div><div class="t">🔖 HUID</div><div class="st" id="stH"></div></div><div class="b"><button id="retakeH" title="Retake HUID">Retake</button><button id="delH" class="del" title="Delete HUID photo">Delete</button></div></div>
       </div>
+      <div id="mkNote" class="hide"></div>
     </section>
 
     <aside id="right">
@@ -386,7 +393,7 @@
   function applyServer(r) {
     expiresAt = r.expires_at ? new Date(r.expires_at).getTime() : 0;
     pcMeta = r.meta || {};
-    rows = (r.rows || []).map(x => ({ job: x.job || '', sno: x.sno, tag: x.tag || '', huid: x.huid || '', item: x.item || '', a: !!x.a, h: !!x.h, nh: !!x.nh, st: x.st || '', note: x.note || '' }));
+    rows = (r.rows || []).map(x => ({ job: x.job || '', sno: x.sno, tag: x.tag || '', huid: x.huid || '', item: x.item || '', a: !!x.a, h: !!x.h, nh: !!x.nh, mk: x.mk || '', st: x.st || '', note: x.note || '' }));
     const jobs = lots(); if (!jobs.includes(lot)) lot = jobs[0] || '';
   }
   async function refresh(first) {
@@ -409,8 +416,11 @@
   const lotRows = () => rows.filter(r => r.job === lot);
   const stOf = (r, kind) => (S[keyOf(r.job, r.sno, kind)] || {}).st;
   const has = (r, kind) => (kind === 'huid' ? r.h : r.a) || ['queued', 'sending', 'sent'].includes(stOf(r, kind));
-  const needA = () => O.capMode !== 'huid', needH = r => O.capMode !== 'article' && !r.nh;      // which photos this capture mode needs
-  const rowDone = r => (!needA() || has(r, 'article')) && (!needH(r) || has(r, 'huid'));
+  // what MANAK already holds for a row (Image Count A?H?): A2 = Article complete, H1 = HUID complete
+  const mkOf = r => { const m = /^A(\d+)H(\d+)$/.exec((r && r.mk) || ''); return m ? { a: +m[1], h: +m[2] } : { a: 0, h: 0 }; };
+  const needA = r => O.capMode !== 'huid' && !(r && mkOf(r).a >= 2);
+  const needH = r => O.capMode !== 'article' && !r.nh && mkOf(r).h < 1;      // which photos this row still needs
+  const rowDone = r => (!needA(r) || has(r, 'article')) && (!needH(r) || has(r, 'huid'));
   const rowOfTarget = () => target && rows.find(r => r.job === target.job && r.sno === target.sno);
   const curRow = () => rowOfTarget() || lotRows()[cursor];
 
@@ -418,7 +428,7 @@
     const lr = lotRows(); if (!lr.length) return null;
     for (let n = 0; n < lr.length; n++) {
       const i = (from + n) % lr.length, r = lr[i];
-      if (needA() && !has(r, 'article')) return { job: r.job, sno: r.sno, kind: 'article' };
+      if (needA(r) && !has(r, 'article')) return { job: r.job, sno: r.sno, kind: 'article' };
       if (needH(r) && !has(r, 'huid')) return { job: r.job, sno: r.sno, kind: 'huid' };
     }
     return null;
@@ -427,7 +437,7 @@
   function goRow(i) {
     const lr = lotRows(); if (!lr.length) return;
     cursor = (i + lr.length) % lr.length; const r = lr[cursor];
-    setTarget((needA() && !has(r, 'article')) ? { job: r.job, sno: r.sno, kind: 'article' } : (needH(r) && !has(r, 'huid')) ? { job: r.job, sno: r.sno, kind: 'huid' } : { job: r.job, sno: r.sno, kind: (O.capMode === 'huid' && !r.nh) ? 'huid' : 'article' });
+    setTarget((needA(r) && !has(r, 'article')) ? { job: r.job, sno: r.sno, kind: 'article' } : (needH(r) && !has(r, 'huid')) ? { job: r.job, sno: r.sno, kind: 'huid' } : { job: r.job, sno: r.sno, kind: (O.capMode === 'huid' && !r.nh) ? 'huid' : 'article' });
   }
   function setKind(kind) { const r = curRow(); if (!r) return; if (kind === 'huid' && r.nh) { toast('This row has no HUID — Article only.', true); return; } setTarget({ job: r.job, sno: r.sno, kind }); }
 
@@ -498,8 +508,8 @@
     }
     sel.value = lot;
     document.title = (lot ? 'Job ' + lot + ' — ' : '') + 'MANAK Desktop Capture';
-    const lr = lotRows(), total = lr.reduce((a, r) => a + (needA() ? 1 : 0) + (needH(r) ? 1 : 0), 0);
-    const n = lr.reduce((a, r) => a + (needA() && has(r, 'article') ? 1 : 0) + (needH(r) && has(r, 'huid') ? 1 : 0), 0);
+    const lr = lotRows(), total = lr.reduce((a, r) => a + (needA(r) ? 1 : 0) + (needH(r) ? 1 : 0), 0);
+    const n = lr.reduce((a, r) => a + (needA(r) && has(r, 'article') ? 1 : 0) + (needH(r) && has(r, 'huid') ? 1 : 0), 0);
     $('progFill').style.width = total ? (100 * n / total) + '%' : '0%';
     $('progTxt').textContent = total ? n + ' / ' + total + ' photos captured · ' + lr.filter(rowDone).length + ' / ' + lr.length + ' rows complete' + (O.capMode === 'huid' ? ' · HUID-only mode' : O.capMode === 'article' ? ' · Article-only mode' : '') : 'No rows in this lot yet — on the PC press Scan Table & Match, then New QR.';
   }
@@ -529,7 +539,7 @@
       const el = document.createElement('div');
       el.className = 'row' + (target && target.sno === r.sno && target.job === r.job ? ' cur' : '') + (done ? ' done' : ''); el.dataset.i = i;
       el.innerHTML = '<div class="rn">' + esc(r.sno) + '</div><div class="rm"><div>' + esc(r.item || '—') + ' <span class="tag">' + esc(r.tag) + '</span></div><div class="hu">' +
-        (r.nh ? '<i>no HUID — Article only</i>' : esc(r.huid || '—')) + '</div></div><div class="rs">' + chip(r, 'article', 'A') + (r.nh ? '' : chip(r, 'huid', 'H')) + upChip(r) + '<button class="ub" data-i="' + i + '" title="Upload this row to MANAK"' + (hasPhotos(r) && r.st !== 'uploading' ? '' : ' disabled') + '>⬆</button></div>';
+        (r.nh ? '<i>no HUID — Article only</i>' : esc(r.huid || '—')) + (r.mk && r.mk !== 'A0H0' ? ' <span class="tag">MANAK ' + esc(r.mk) + '</span>' : '') + '</div></div><div class="rs">' + chip(r, 'article', 'A') + (r.nh ? '' : chip(r, 'huid', 'H')) + upChip(r) + '<button class="ub" data-i="' + i + '" title="Upload this row to MANAK"' + (hasPhotos(r) && r.st !== 'uploading' ? '' : ' disabled') + '>⬆</button></div>';
       frag.appendChild(el); n++;
     });
     list.innerHTML = ''; list.appendChild(frag);
@@ -565,7 +575,16 @@
       th.innerHTML = e && e.thumb ? '<img src="' + e.thumb + '" alt="">' : (flag ? '✓ on PC' : 'no photo'); th.dataset.src = e && e.thumb ? e.thumb : '';
       st.textContent = !e ? (flag ? 'Saved ✓' : 'Not captured') : (e.st === 'queued' ? 'Waiting…' : e.st === 'sending' ? 'Sending…' : e.st === 'sent' ? 'Sent ✓' : 'Failed ✗ ' + (e.err || '')) + ' · ' + fmtSize(e.size || e.blob.size);
     }
-    $('slotA').style.opacity = O.capMode === 'huid' ? .35 : 1; $('slotH').style.opacity = (O.capMode === 'article' || (r && r.nh)) ? .35 : 1;      // unused slot dimmed
+    $('slotA').style.opacity = (O.capMode === 'huid' || (r && mkOf(r).a >= 2)) ? .35 : 1; $('slotH').style.opacity = (O.capMode === 'article' || (r && (r.nh || mkOf(r).h >= 1))) ? .35 : 1;      // unused slot dimmed
+    $('delA').disabled = !r || !(S[keyOf(r.job, r.sno, 'article')] || r.a); $('delH').disabled = !r || r.nh || !(S[keyOf(r.job, r.sno, 'huid')] || r.h);
+    document.querySelectorAll('#modeChips button').forEach(b => b.classList.toggle('on', b.dataset.m === O.capMode));
+    const mkm = r && /^A(\d+)H(\d+)$/.exec(r.mk || '');
+    $('mkNote').classList.toggle('hide', !mkm);
+    if (mkm) {
+      const nA = mkOf(r).a < 2, nH = !r.nh && mkOf(r).h < 1, what = [nA ? 'Article' : '', nH ? 'HUID' : ''].filter(Boolean);
+      $('mkNote').textContent = !what.length ? '✅ Row complete on MANAK (' + r.mk + ') — nothing to capture' : '📷 MANAK ' + r.mk + ' — capture ' + what.join(' + ') + (what.length === 1 && !r.nh ? ' only' : '');
+      $('mkNote').style.color = what.length ? 'inherit' : 'var(--ok)';
+    }
   }
 
   function renderUpBar() {
@@ -1029,6 +1048,7 @@
         fd.append('file', e.blob, kind + '_' + sno + '.jpg');
         const resp = await fetch(API, { method: 'POST', body: fd, signal: ac.signal }), j = await resp.json();
         if (j.ok) {
+          if (S[k] !== e) { try { post({ action: 'photo_delete', session_id: sid, phone_token: tok, job, sno, kind }, 15000); } catch (x) {} return; }   // deleted while uploading
           e.st = 'sent'; e.err = ''; dbDel(sid + '|' + k);
           const row = rows.find(x => x.job === job && x.sno === sno); if (row) { if (kind === 'huid') row.h = true; else row.a = true; }
           log('Sent ' + (job ? job + ' · ' : '') + 'S No. ' + sno + ' ' + kind + ' (' + fmtSize(e.blob.size) + ')'); return;
@@ -1141,6 +1161,21 @@
   $('quality').oninput = e => { O.quality = +e.target.value; $('qualOut').textContent = Math.round(O.quality * 100) + '%'; saveO(); };
   $('impProc').onchange = e => { O.impProc = e.target.value; saveO(); };
   $('timerSel').onchange = e => { O.timer = +e.target.value; saveO(); };
+  // delete a captured photo (phone + cloud copy), then retake it
+  async function deletePhoto(kind) {
+    const r = curRow(); if (!r) return;
+    if (!confirm('Delete the ' + (kind === 'huid' ? 'HUID' : 'Article') + ' photo of S No. ' + r.sno + '?')) return;
+    const k = keyOf(r.job, r.sno, kind), e = S[k];
+    if (e) { if (e.thumb) URL.revokeObjectURL(e.thumb); delete S[k]; }
+    dbDel(sid + '|' + k);
+    const q = sendQ.indexOf(k); if (q >= 0) sendQ.splice(q, 1);
+    if (kind === 'huid') r.h = false; else r.a = false;
+    setTarget({ job: r.job, sno: r.sno, kind });
+    try { await post({ action: 'photo_delete', session_id: sid, phone_token: tok, job: r.job, sno: r.sno, kind }, 15000); toast('Photo deleted — retake it'); }
+    catch (x) { toast('Removed here; cloud copy not reached', true); }
+  }
+  $('delA').onclick = () => deletePhoto('article'); $('delH').onclick = () => deletePhoto('huid');
+  document.querySelectorAll('#modeChips button').forEach(b => b.onclick = () => { $('optCapMode').value = b.dataset.m; $('optCapMode').onchange({ target: { value: b.dataset.m } }); });
   $('optCapMode').onchange = e => { O.capMode = e.target.value; saveO(); target = findNext(cursor); renderAll(); toast(O.capMode === 'huid' ? 'HUID photos only' : O.capMode === 'article' ? 'Article photos only' : 'Article + HUID'); };
   $('optAuto').onchange = e => { O.auto = e.target.checked; saveO(); }; $('optReview').onchange = e => { O.review = e.target.checked; saveO(); }; $('optSound').onchange = e => { O.sound = e.target.checked; saveO(); };
   $('optMirror').onchange = e => { O.mirror = e.target.checked; saveO(); updateHud(); };
