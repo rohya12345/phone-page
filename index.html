@@ -352,7 +352,7 @@
   }
   function applyServer(r) {
     pcMeta = r.meta || {};
-    rows = (r.rows || []).map(x => ({ job: x.job || '', sno: x.sno, tag: x.tag || '', huid: x.huid || '', item: x.item || '', a: !!x.a, h: !!x.h, nh: !!x.nh, st: x.st || '', note: x.note || '' }));
+    rows = (r.rows || []).map(x => ({ job: x.job || '', sno: x.sno, tag: x.tag || '', huid: x.huid || '', item: x.item || '', a: !!x.a, h: !!x.h, nh: !!x.nh, mk: x.mk || '', st: x.st || '', note: x.note || '' }));
     const jobs = lots(); if (!jobs.includes(lot)) lot = jobs[0] || '';
   }
   async function refresh(first) {
@@ -456,17 +456,20 @@
   const lots = () => [...new Set(rows.map(r => r.job))];
   const lotRows = () => rows.filter(r => r.job === lot);
   const stOf = (r, kind) => (S[keyOf(r.job, r.sno, kind)] || {}).st;
-  const needA = () => capMode !== 'huid', needH = r => capMode !== 'article' && !r.nh;      // which photos this capture mode needs
-  const rowDone = r => (!needA() || has(r, 'article')) && (!needH(r) || has(r, 'huid'));    // Article-only rows (no HUID) need just the Article
+  // what MANAK already holds for a row (Image Count A?H?): A2 = Article complete, H1 = HUID complete
+  const mkOf = r => { const m = /^A(\d+)H(\d+)$/.exec((r && r.mk) || ''); return m ? { a: +m[1], h: +m[2] } : { a: 0, h: 0 }; };
+  const needA = r => capMode !== 'huid' && !(r && mkOf(r).a >= 2);
+  const needH = r => capMode !== 'article' && !r.nh && mkOf(r).h < 1;      // which photos this row still needs
+  const rowDone = r => (!needA(r) || has(r, 'article')) && (!needH(r) || has(r, 'huid'));    // Article-only rows (no HUID) need just the Article
   const hasSent = (r, kind) => (kind === 'huid' ? r.h : r.a) || stOf(r, kind) === 'sent';
-  const rowSent = r => (!needA() || hasSent(r, 'article')) && (!needH(r) || hasSent(r, 'huid'));
+  const rowSent = r => (!needA(r) || hasSent(r, 'article')) && (!needH(r) || hasSent(r, 'huid'));
   const has = (r, kind) => (kind === 'huid' ? r.h : r.a) || ['queued', 'sending', 'sent'].includes(stOf(r, kind));
 
   function findNext(from) {                       // first missing photo, Article before HUID, wrapping around the lot
     const lr = lotRows(); if (!lr.length) return null;
     for (let n = 0; n < lr.length; n++) {
       const i = (from + n) % lr.length, r = lr[i];
-      if (needA() && !has(r, 'article')) return { job: r.job, sno: r.sno, kind: 'article' };
+      if (needA(r) && !has(r, 'article')) return { job: r.job, sno: r.sno, kind: 'article' };
       if (needH(r) && !has(r, 'huid')) return { job: r.job, sno: r.sno, kind: 'huid' };
     }
     return null;
@@ -493,8 +496,8 @@
     }
     sel.value = lot;
     document.title = (lot ? 'Job ' + lot + ' — ' : '') + 'MANAK Phone Capture';
-    const lr = lotRows(), total = lr.reduce((a, r) => a + (needA() ? 1 : 0) + (needH(r) ? 1 : 0), 0);
-    const n = lr.reduce((a, r) => a + (needA() && hasSent(r, 'article') ? 1 : 0) + (needH(r) && hasSent(r, 'huid') ? 1 : 0), 0);
+    const lr = lotRows(), total = lr.reduce((a, r) => a + (needA(r) ? 1 : 0) + (needH(r) ? 1 : 0), 0);
+    const n = lr.reduce((a, r) => a + (needA(r) && hasSent(r, 'article') ? 1 : 0) + (needH(r) && hasSent(r, 'huid') ? 1 : 0), 0);
     $('progBar').style.width = total ? (100 * n / total) + '%' : '0%';
     $('progTxt').textContent = (total ? n + '/' + total + ' 📷' : 'no rows') + (capMode === 'huid' ? ' · HUID only' : capMode === 'article' ? ' · Article only' : '');
   }
@@ -527,13 +530,17 @@
       const sz = e && e.blob ? ' · ' + fmtSize(e.blob.size) : '';
       $('x' + L).classList.toggle('hide', !(e || flag));
       st.textContent = !e ? (flag ? 'Saved ✓' : '') : e.st === 'queued' ? 'Waiting…' + sz : e.st === 'sending' ? 'Sending…' + sz : e.st === 'sent' ? 'Sent ✓' + sz : 'Failed ✗';
-    }    $('slotA').classList.toggle('invis', capMode === 'huid');         // HUID-only mode -> hide the Article slot
-    $('slotH').classList.toggle('invis', !!(r && r.nh) || capMode === 'article');            // no HUID -> hide the HUID slot (after className resets above)
+    }    $('slotA').classList.toggle('invis', capMode === 'huid' || !!(r && mkOf(r).a >= 2));         // HUID-only mode -> hide the Article slot
+    $('slotH').classList.toggle('invis', !!(r && (r.nh || mkOf(r).h >= 1)) || capMode === 'article');            // no HUID -> hide the HUID slot (after className resets above)
     $('noHuidNote').classList.toggle('hide', !(r && r.nh));
-    const mkm = r && r.mk ? /^A(\d+)H(\d+)$/.exec(r.mk) : null, mkHas = !!(mkm && (+mkm[1] || +mkm[2]));
-    const mkFull = mkm && +mkm[1] >= 2 && (r.nh || +mkm[2] >= 1);      // A2H1 = complete (A2H0 when the row has no HUID); A0H0 = nothing yet
-    $('mkNote').classList.toggle('hide', !mkHas);
-    if (mkHas) { $('mkNote').textContent = (mkFull ? '✅ Already complete on MANAK (' : '⚠ MANAK has only part of the images (') + r.mk + ' = ' + mkm[1] + ' Article, ' + mkm[2] + ' HUID)' + (mkFull ? ' — will be skipped' : ''); $('mkNote').style.color = mkFull ? 'var(--ok)' : 'var(--err)'; }
+    const mkm = r && /^A(\d+)H(\d+)$/.exec(r.mk || '');
+    $('mkNote').classList.toggle('hide', !mkm);
+    if (mkm) {
+      const nA = mkOf(r).a < 2, nH = !r.nh && mkOf(r).h < 1, what = [nA ? 'Article' : '', nH ? 'HUID' : ''].filter(Boolean);
+      $('mkNote').textContent = !what.length ? '✅ Row complete on MANAK (' + r.mk + ') — nothing to capture'
+        : '📷 MANAK ' + r.mk + ' — capture ' + what.join(' + ') + (what.length === 1 && !r.nh ? ' only' : '');
+      $('mkNote').style.color = what.length ? 'inherit' : 'var(--ok)';
+    }
   }
   function renderRowSel() {
     const sel = $('rowSel'), lr = lotRows();
@@ -563,7 +570,7 @@
     renderAll();
   };
   const goRow = n => { const lr = lotRows(); if (!lr.length) return; cursor = (n + lr.length) % lr.length; const r = lr[cursor];
-    setTarget((needA() && !has(r, 'article')) ? { job: r.job, sno: r.sno, kind: 'article' } : (needH(r) && !has(r, 'huid')) ? { job: r.job, sno: r.sno, kind: 'huid' } : { job: r.job, sno: r.sno, kind: (capMode === 'huid' && !r.nh) ? 'huid' : 'article' }); };
+    setTarget((needA(r) && !has(r, 'article')) ? { job: r.job, sno: r.sno, kind: 'article' } : (needH(r) && !has(r, 'huid')) ? { job: r.job, sno: r.sno, kind: 'huid' } : { job: r.job, sno: r.sno, kind: (capMode === 'huid' && !r.nh) ? 'huid' : 'article' }); };
   $('prev').onclick = () => goRow(cursor - 1);
   $('next').onclick = () => goRow(cursor + 1);
   $('rowSel').onchange = e => goRow(Number(e.target.value));
